@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>VoiceVerify — AI Voice Fraud Detection</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a1a;color:#e0e0e0;font-family:'Courier New',monospace;overflow-x:hidden}
+#ui{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;justify-content:space-between;align-items:center;padding:8px 16px;background:rgba(10,10,26,0.95);border-bottom:1px solid #222;flex-wrap:wrap;gap:4px}
+#ui h1{font-size:14px;color:#ff4466;letter-spacing:1px}
+.mode-btn{background:#1a1a2e;color:#888;border:1px solid #333;padding:4px 10px;font-size:11px;cursor:pointer;border-radius:3px;font-family:inherit;transition:all .2s}
+.mode-btn.active{background:#ff4466;color:#fff;border-color:#ff4466}
+.mode-btn:hover{border-color:#ff4466;color:#ff4466}
+#hud{position:fixed;top:44px;right:16px;z-index:11;font-size:10px;color:#666;text-align:right;pointer-events:none}
+#hud .val{color:#00f0ff;font-size:14px}
+#log{position:fixed;top:44px;left:16px;z-index:11;width:260px;max-height:200px;overflow:hidden;font-size:9px;color:#555;line-height:1.6;pointer-events:none}
+#canvas{display:block;width:100vw;height:100vh}
+</style>
+</head>
+<body>
+<div id="ui">
+<h1>VoiceVerify v2.0</h1>
+<div style="display:flex;gap:4px;flex-wrap:wrap">
+<button class="mode-btn active" data-mode="waveform">Waveform</button>
+<button class="mode-btn" data-mode="pipeline">Pipeline</button>
+<button class="mode-btn" data-mode="radar">Defense Radar</button>
+<button class="mode-btn" data-mode="timeline">Attack Timeline</button>
+</div>
+</div>
+<div id="hud"></div>
+<div id="log"></div>
+<canvas id="canvas"></canvas>
+<script>
+// Seeded PRNG
+const PRNG=(()=>{let s=42;return{next(){s=(s*1664525+1013904223)&0x7fffffff;return s/0x7fffffff},nextInt(a,b){return a+Math.floor(this.next()*(b-a))},pick(a){return a[Math.floor(this.next()*a.length)]}}})();
+
+// State
+let mode='waveform',t0=performance.now(),swipeX=0,swiping=false;
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+const logEl=document.getElementById('log');
+const hudEl=document.getElementById('hud');
+const MODES=['waveform','pipeline','radar','timeline'];
+
+function resize(){canvas.width=window.innerWidth;canvas.height=window.innerHeight}
+resize();
+window.addEventListener('resize',resize);
+
+// Mode switching
+document.querySelectorAll('.mode-btn').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('.mode-btn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    mode=b.dataset.mode;
+    addLog('Mode switched: '+mode.toUpperCase());
+  });
+});
+
+// Touch swipe
+canvas.addEventListener('touchstart',e=>{swiping=true;swipeX=e.touches[0].clientX},{passive:true});
+canvas.addEventListener('touchend',e=>{
+  if(!swiping)return;swiping=false;
+  const dx=e.changedTouches[0].clientX-swipeX;
+  if(Math.abs(dx)>50){
+    const i=MODES.indexOf(mode);
+    mode=dx>0?(i+1)%MODES:(i-1+MODES.length)%MODES;
+    document.querySelectorAll('.mode-btn').forEach((x,j)=>{x.classList.toggle('active',j===i)});
+    document.querySelectorAll('.mode-btn')[MODES.indexOf(mode)].classList.add('active');
+    addLog('Mode: '+mode.toUpperCase());
+  }
+},{passive:true});
+
+// Audio
+let audioCtx=null;
+canvas.addEventListener('click',()=>{
+  if(!audioCtx)try{audioCtx=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}
+},{once:false});
+
+// Logger
+let logEntries=[];
+function addLog(m){logEntries.unshift(m);if(logEntries.length>15)logEntries.pop();renderLog()}
+function renderLog(){logEl.innerHTML=logEntries.map(l=>'<div>'+l+'</div>').join('')}
+addLog('VoiceVerify initialized');
+
+// --- WAVEFORM MODE ---
+function drawWaveform(t){
+  const W=canvas.width,H=canvas.height;
+  ctx.fillStyle='rgba(10,10,26,0.15)';
+  ctx.fillRect(0,0,W,H);
+
+  // Grid
+  ctx.strokeStyle='rgba(255,255,255,0.03)';
+  ctx.lineWidth=1;
+  for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+  for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+
+  // Center line
+  const cy=H/2;
+  ctx.strokeStyle='rgba(255,68,102,0.3)';
+  ctx.beginPath();ctx.moveTo(0,cy);ctx.lineTo(W,cy);ctx.stroke();
+
+  // Real voice (top half) - cyan
+  ctx.strokeStyle='#00f0ff';ctx.lineWidth=2;ctx.shadowColor='#00f0ff';ctx.shadowBlur=6;
+  ctx.beginPath();
+  for(let x=0;x<W;x+=2){
+    const n=x/W;
+    const v=Math.sin(n*8*Math.PI+t*3)*15*Math.cos(n*Math.PI*3)
+      *(0.8+0.2*Math.sin(n*12+t));
+    const y=cy-v-30;
+    x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+  }
+  ctx.stroke();ctx.shadowBlur=0;
+
+  // Deepfake (bottom half) - pink
+  ctx.strokeStyle='#ff4466';ctx.lineWidth=2;ctx.shadowColor='#ff4466';ctx.shadowBlur=8;
+  ctx.beginPath();
+  for(let x=0;x<W;x+=2){
+    const n=x/W;
+    const v=Math.sin(n*6*Math.PI+t*2.5)*20*Math.cos(n*Math.PI*2)
+      *(0.85+0.15*Math.sin(n*8+t*1.5));
+    const y=cy+v+30;
+    x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+  }
+  ctx.stroke();ctx.shadowBlur=0;
+
+  // Spectrogram overlay on right side
+  const specW=200,specH=H*0.3;
+  const specX=W-specW-20,specY=cy-specH/2-40;
+  ctx.fillStyle='rgba(10,10,26,0.8)';
+  ctx.fillRect(specX,specY,specW,specH);
+  ctx.strokeStyle='rgba(255,255,255,0.1)';ctx.strokeRect(specX,specY,specW,specH);
+
+  // Spectrogram bars
+  for(let x=specX;x<specX+specW;x+=3){
+    const col=Math.floor((x-specX)/3);
+    const freq=Math.floor(PRNG.next()*10)+1;
+    for(let f=0;f<freq;f++){
+      const barH=specH/freq;
+      const intensity=PRNG.next();
+      const r=Math.floor(255*intensity),g=Math.floor(80*intensity),b=Math.floor(100*intensity);
+      ctx.fillStyle=`rgba(${r},${g},${b},0.6)`;
+      ctx.fillRect(x,specY+(specH-f*barH)/specH*specH*0.5,2,barH*0.5);
+    }
+  }
+
+  // Labels
+  ctx.font='10px Courier New';ctx.fillStyle='#00f0ff';
+  ctx.fillText('REAL VOICE  87.3% confidence',20,cy-40);
+  ctx.fillStyle='#ff4466';
+  ctx.fillText('DEEPFAKE  91.1% synthetic',20,cy+50);
+  ctx.fillStyle='#555';
+  ctx.fillText('SPECTROGRAM',specX+5,specY-4);
+
+  // Detection meter
+  const meterY=H-50;
+  ctx.fillStyle='rgba(10,10,26,0.7)';
+  ctx.fillRect(W/2-150,meterY,300,30);
+  ctx.strokeStyle='#333';ctx.strokeRect(W/2-150,meterY,300,30);
+  const fraudScore=72+Math.sin(t*0.002)*8;
+  const fillW=(fraudScore/100)*296;
+  const grad=ctx.createLinearGradient(W/2-148,0,W/2-148+fillW,0);
+  grad.addColorStop(0,'#22c55e');grad.addColorStop(0.5,'#f59e0b');grad.addColorStop(1,'#ff4466');
+  ctx.fillStyle=grad;
+  ctx.fillRect(W/2-148,meterY+2,fillW,26);
+  ctx.fillStyle='#fff';ctx.font='bold 11px Courier New';ctx.textAlign='center';
+  ctx.fillText('FRAUD PROBABILITY: '+fraudScore.toFixed(1)+'%',W/2,meterY-4);
+  ctx.textAlign='left';
+}
+
+// --- PIPELINE MODE ---
+function drawPipeline(t){
+  const W=canvas.width,H=canvas.height;
+  ctx.fillStyle='rgba(10,10,26,0.1)';
+  ctx.fillRect(0,0,W,H);
+
+  const stages=['CAPTURE','FEATURE EXTRACT','COMPARE','SCORE','DETECT FRAUD'];
+  const stageColors=['#00f0ff','#a855f7','#f59e0b','#22c55e','#ff4466'];
+  const stageW=Math.min(120,W*0.12);
+  const totalW=stages.length*stageW*1.5;
+  const startX=(W-totalW)/2+stageW*0.75;
+  const py=H/2;
+
+  // Draw connections
+  for(let i=0;i<stages.length-1;i++){
+    const x1=startX+i*stageW*1.5+stageW/2;
+    const x2=startX+(i+1)*stageW*1.5-stageW/2;
+    ctx.strokeStyle='rgba(255,255,255,0.1)';ctx.setLineDash([4,4]);
+    ctx.beginPath();ctx.moveTo(x1,py);ctx.lineTo(x2,py);ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Draw nodes
+  stages.forEach((s,i)=>{
+    const x=startX+i*stageW*1.5;
+    const active=i===Math.floor((t/1000)%5);
+    const glow=active?12:0;
+
+    // Node box
+    ctx.fillStyle=active?'rgba(255,68,102,0.15)':'rgba(255,255,255,0.02)';
+    ctx.strokeStyle=active?stageColors[i]:'#333';
+    ctx.lineWidth=active?2:1;
+    ctx.shadowColor=stageColors[i];ctx.shadowBlur=glow;
+    roundRect(ctx,x,py-stageW/2,stageW,stageW,8);
+    ctx.fill();ctx.stroke();
+    ctx.shadowBlur=0;
+
+    // Stage label
+    ctx.fillStyle=active?stageColors[i]:'#666';
+    ctx.font=`${Math.max(8,stageW/14)}px Courier New`;
+    ctx.textAlign='center';
+    ctx.fillText(s,x+stageW/2,py+4);
+
+    // Sparkle particles on active
+    if(active){
+      for(let j=0;j<5;j++){
+        const angle=PRNG.next()*Math.PI*2;
+        const r=stageW*0.6+PRNG.next()*15;
+        const sx=x+stageW/2+Math.cos(angle)*r;
+        const sy=py+Math.sin(angle)*r*0.5;
+        ctx.fillStyle=stageColors[i];
+        ctx.fillRect(sx,sy,2,2);
+      }
+    }
+
+    // Flow particles along connections
+    if(i<stages.length-1){
+      const px1=x+stageW/2,px2=startX+(i+1)*stageW*1.5-stageW/2;
+      const pPhase=((t*0.001+i*0.5)%1);
+      const px=px1+(px2-px1)*pPhase;
+      ctx.fillStyle=stageColors[i];ctx.shadowColor=stageColors[i];ctx.shadowBlur=4;
+      ctx.fillRect(px-3,py-2,6,4);ctx.shadowBlur=0;
+    }
+  });
+
+  // Fraud indicator
+  ctx.textAlign='left';
+  ctx.font='11px Courier New';ctx.fillStyle='#ff4466';
+  ctx.fillText('[!] Synthetic voice detected at SCORE stage',W/2-100,H-30);
+
+  // Stage labels bottom
+  ctx.font='9px Courier New';ctx.fillStyle='#444';ctx.textAlign='center';
+  stages.forEach((s,i)=>{
+    ctx.fillText(stages[i].replace(' ','\n'),startX+i*stageW*1.5+stageW/2,py+stageW/2+20);
+  });
+  ctx.textAlign='left';
+}
+
+function roundRect(c,x,y,w,h,r){
+  c.beginPath();c.moveTo(x+r,y);c.lineTo(x+w-r,y);c.quadraticCurveTo(x+w,y,x+w,y+r);
+  c.lineTo(x+w,y+h-r);c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  c.lineTo(x+r,y+h);c.quadraticCurveTo(x,y+h,x,y+h-r);
+  c.lineTo(x,y+r);c.quadraticCurveTo(x,y,x+r,y);c.closePath();
+}
+
+// --- RADAR MODE ---
+function drawRadar(t){
+  const W=canvas.width,H=canvas.height;
+  ctx.fillStyle='rgba(10,10,26,0.1)';
+  ctx.fillRect(0,0,W,H);
+
+  const cx=W/2,cy=H/2;
+  const radius=Math.min(W,H)*0.3;
+  const defs=[
+    {name:'Speed',color:'#00f0ff',real:0.9,synth:0.4},
+    {name:'Cost',color:'#a855f7',real:0.7,synth:0.9},
+    {name:'Accuracy',color:'#f59e0b',real:0.85,synth:0.6},
+    {name:'Robustness',color:'#22c55e',real:0.8,synth:0.35},
+    {name:'Usability',color:'#ff4466',real:0.9,synth:0.75},
+    {name:'Stealth',color:'#ec4899',real:0.3,synth:0.9}
+  ];
+
+  const n=defs.length;
+  // Grid rings
+  for(let r=1;r<=5;r++){
+    const rr=radius*r/5;
+    ctx.strokeStyle='rgba(255,255,255,0.06)';ctx.lineWidth=1;
+    ctx.beginPath();
+    for(let i=0;i<=n;i++){
+      const angle=i/n*Math.PI*2-Math.PI/2;
+      const x=cx+Math.cos(angle)*rr,y=cy+Math.sin(angle)*rr;
+      i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+    }
+    ctx.stroke();
+  }
+
+  // Axis lines
+  defs.forEach((d,i)=>{
+    const angle=i/n*Math.PI*2-Math.PI/2;
+    ctx.strokeStyle='rgba(255,255,255,0.08)';
+    ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+Math.cos(angle)*radius,cy+Math.sin(angle)*radius);
+    ctx.stroke();
+  });
+
+  // Draw polygon for synthetic voice
+  ctx.beginPath();
+  defs.forEach((d,i)=>{
+    const angle=i/n*Math.PI*2-Math.PI/2;
+    const rr=radius*d.synth;
+    const x=cx+Math.cos(angle)*rr,y=cy+Math.sin(angle)*rr;
+    i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+  });
+  ctx.closePath();
+  ctx.strokeStyle='#ff4466';ctx.lineWidth=2;ctx.shadowColor='#ff4466';ctx.shadowBlur=6;
+  ctx.stroke();ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(255,68,102,0.1)';ctx.fill();
+
+  // Draw polygon for real voice
+  ctx.beginPath();
+  defs.forEach((d,i)=>{
+    const angle=i/n*Math.PI*2-Math.PI/2;
+    const rr=radius*d.real;
+    const x=cx+Math.cos(angle)*rr,y=cy+Math.sin(angle)*rr;
+    i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+  });
+  ctx.closePath();
+  ctx.strokeStyle='#00f0ff';ctx.lineWidth=2;ctx.shadowColor='#00f0ff';ctx.shadowBlur=6;
+  ctx.stroke();ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(0,240,255,0.08)';ctx.fill();
+
+  // Labels
+  defs.forEach((d,i)=>{
+    const angle=i/n*Math.PI*2-Math.PI/2;
+    const lx=cx+Math.cos(angle)*(radius+25),ly=cy+Math.sin(angle)*(radius+25);
+    ctx.fillStyle=d.color;ctx.font='10px Courier New';ctx.textAlign='center';
+    ctx.fillText(d.name,lx,ly);
+  });
+
+  // Legend
+  ctx.textAlign='left';ctx.font='10px Courier New';
+  ctx.fillStyle='#00f0ff';ctx.fillText('● Real Voice Defense',W/2-radius,cy+radius+40);
+  ctx.fillStyle='#ff4466';ctx.fillText('● Synthetic Voice Profile',W/2-radius,cy+radius+58);
+
+  // Pulsing center
+  const pulse=0.5+0.5*Math.sin(t*0.003);
+  ctx.fillStyle=`rgba(255,68,102,${pulse*0.3})`;
+  ctx.beginPath();ctx.arc(cx,cy,8+pulse*4,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#888';ctx.font='9px Courier New';ctx.textAlign='center';
+  ctx.fillText('VOICE VERIFY',cx,cy-12);ctx.fillText('DEFENSE RADAR',cx,cy+12);
+  ctx.textAlign='left';
+}
+
+// --- TIMELINE MODE ---
+function drawTimeline(t){
+  const W=canvas.width,H=canvas.height;
+  ctx.fillStyle='rgba(10,10,26,0.08)';
+  ctx.fillRect(0,0,W,H);
+
+  const timelineY=H*0.5;
+  const duration=3000;
+  const elapsed=t%5000; // 5s loop
+
+  // Timeline line
+  const lineL=W*0.1,lineR=W*0.9;
+  ctx.strokeStyle='rgba(255,255,255,0.15)';ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(lineL,timelineY);ctx.lineTo(lineR,timelineY);ctx.stroke();
+
+  // Progress marker
+  const prog=Math.min(elapsed/duration,1);
+  const markerX=lineL+prog*(lineR-lineL);
+
+  // Glow on timeline
+  const grad=ctx.createLinearGradient(lineL,0,lineR,0);
+  grad.addColorStop(0,'#ff4466');grad.addColorStop(Math.min(prog,0.8),'rgba(255,68,102,0.3)');grad.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.strokeStyle=grad;ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(lineL,timelineY);ctx.lineTo(markerX,timelineY);ctx.stroke();
+
+  // Event nodes
+  const events=[
+    {time:0,label:'3s before',sub:'Caller ID: Bank',color:'#00f0ff',icon:'📞'},
+    {time:0.25,label:'2.3s before',sub:'Voice cloned (3s audio)',color:'#a855f7',icon:'🎙️'},
+    {time:0.5,label:'1.1s before',sub:'Bypass Liveness',color:'#f59e0b',icon:'🔓'},
+    {time:0.75,label:'0.4s before',sub:'Auth Token Stolen',color:'#22c55e',icon:'🔑'},
+    {time:1,label:'0s — Transfer!',sub:'$50,000 wire sent',color:'#ff4466',icon:'💸'}
+  ];
+
+  events.forEach((e,i)=>{
+    const ex=lineL+e.time*(lineR-lineL);
+    const isPast=prog>=e.time;
+    const isCurrent=Math.abs(prog-e.time)<0.03;
+
+    // Node
+    const nodeR=isCurrent?12:8;
+    ctx.beginPath();ctx.arc(ex,timelineY,nodeR,0,Math.PI*2);
+    ctx.fillStyle=isPast?e.color:'rgba(255,255,255,0.1)';
+    ctx.strokeStyle=e.color;ctx.lineWidth=2;
+    ctx.shadowColor=e.color;ctx.shadowBlur=isCurrent?15:0;
+    ctx.fill();ctx.stroke();ctx.shadowBlur=0;
+
+    // Label above
+    ctx.fillStyle=isCurrent?'#fff':isPast?e.color:'#555';
+    ctx.font=(isCurrent?'bold ':'')+ '10px Courier New';
+    ctx.textAlign='center';
+    ctx.fillText(e.label,ex,timelineY-22);
+
+    // Sub label below
+    ctx.font='9px Courier New';ctx.fillStyle=isPast?e.color:'#444';
+    ctx.fillText(e.sub,ex,timelineY+25);
+
+    // Evidence particles
+    if(isPast){
+      for(let p=0;p<3;p++){
+        const angle=PRNG.next()*Math.PI*2;
+        const dist=15+PRNG.next()*20;
+        ctx.fillStyle=e.color;
+        ctx.globalAlpha=0.3;
+        ctx.fillRect(ex+Math.cos(angle)*dist,timelineY+Math.sin(angle)*dist,2,2);
+        ctx.globalAlpha=1;
+      }
+    }
+  });
+
+  // Current status
+  ctx.textAlign='center';
+  ctx.font='bold 12px Courier New';
+  const statusText=prog<0.25?'Initiating Call...':prog<0.5?'Cloning Voice...':prog<0.75?'Bypassing Liveness...':prog<0.95?'Authenticating...':'Funds Transferred!';
+  ctx.fillStyle=prog>=1?'#ff4466':'#f59e0b';
+  ctx.fillText(statusText,W/2,timelineY-50);
+
+  // Counter
+  ctx.font='10px Courier New';ctx.fillStyle='#666';
+  ctx.fillText('$0 → $50,000 | Duration: '+((prog*3).toFixed(1))+'s',W/2,timelineY-65);
+  ctx.textAlign='left';
+
+  // Speed control hint
+  ctx.font='9px Courier New';ctx.fillStyle='#333';ctx.textAlign='center';
+  ctx.fillText('[Auto-plays every 5s | Swipe to switch modes]',W/2,H-15);
+  ctx.textAlign='left';
+}
+
+// --- HUD ---
+function updateHUD(t){
+  const fraudScore=(72+Math.sin(t*0.002)*8).toFixed(1);
+  const asrLat=(12+Math.floor(PRNG.next()*8));
+  const llmLat=(45+Math.floor(PRNG.next()*20));
+  const ttsLat=(8+Math.floor(PRNG.next()*5));
+  hudEl.innerHTML=`
+    <div>Fraud Score: <span class="val">${fraudScore}%</span></div>
+    <div>ASR Latency: <span class="val">${asrLat}ms</span></div>
+    <div>LLM Latency: <span class="val">${llmLat}ms</span></div>
+    <div>TTS Latency: <span class="val">${ttsLat}ms</span></div>
+    <div style="margin-top:4px;color:#f59e0b">Total: ${asrLat+llmLat+ttsLat}ms</div>
+  `;
+}
+
+// --- MAIN LOOP ---
+function frame(now){
+  const t=now-t0;
+  switch(mode){
+    case 'waveform':drawWaveform(t);break;
+    case 'pipeline':drawPipeline(t);break;
+    case 'radar':drawRadar(t);break;
+    case 'timeline':drawTimeline(t);break;
+  }
+  updateHUD(t);
+
+  // Periodic log events
+  if(Math.floor(t/2000)%7===0&&Math.floor(t/2000)%2===1){
+    const msgs=[
+      'New call from +1-555-0147','Voice similarity: 94.2%','Liveness check: PASSED',
+      'Spectro-anomaly detected','Pitch shift: +2.3 semitones','MFCC drift: 0.047',
+      'ZSR bypass confirmed','Prosody match: 91.8%','Vocal tract: synthetic',
+      'Jitter: 0.34% (elevated)','Shimmer: 4.2dB','NPR: 8.7dB'
+    ];
+    addLog(msgs[Math.floor(PRNG.next()*msgs.length)]);
+  }
+
+  requestAnimationFrame(frame);
+}
+addLog('System ready. Monitoring voice stream...');
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
